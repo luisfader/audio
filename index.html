@@ -77,6 +77,13 @@ button.rec.on{background:var(--red);border-color:var(--red);animation:blink 1s i
     <button id="bSplit" title="Cortar en el cursor (S)">✂ Cortar</button>
     <button id="bDel" title="Borrar el clip seleccionado (Supr)">🗑 Borrar</button>
     <button id="bFade" title="Fundido de entrada y salida en el clip seleccionado (F)">◢◣ Fundido</button>
+    <select id="sEcho" title="Intensidad del eco">
+      <option value="soft">Eco suave</option>
+      <option value="medium" selected>Eco medio</option>
+      <option value="strong">Eco fuerte</option>
+      <option value="crazy">Eco muy fuerte</option>
+    </select>
+    <button id="bEcho" title="Aplicar eco al clip seleccionado con la intensidad elegida (E)">📣 Eco</button>
     <button id="bUndo" title="Deshacer (Ctrl+Z)">↶ Deshacer</button>
   </div>
   <div class="grp">
@@ -106,7 +113,7 @@ button.rec.on{background:var(--red);border-color:var(--red);animation:blink 1s i
 </main>
 
 <footer id="help">
-  <kbd>Espacio</kbd> reproducir · <kbd>S</kbd> cortar · <kbd>Supr</kbd> borrar · <kbd>F</kbd> fundido · <kbd>Ctrl+Z</kbd> deshacer · <kbd>R</kbd> grabar ·
+  <kbd>Espacio</kbd> reproducir · <kbd>S</kbd> cortar · <kbd>Supr</kbd> borrar · <kbd>F</kbd> fundido · <kbd>E</kbd> eco · <kbd>Ctrl+Z</kbd> deshacer · <kbd>R</kbd> grabar ·
   Arrastra un clip para moverlo (también a otra pista) · arrastra sus bordes para recortar · <kbd>Ctrl</kbd>+rueda = zoom · <kbd>Mayús</kbd>+rueda = desplazar
 </footer>
 <div id="toast"></div>
@@ -293,7 +300,7 @@ function draw(){
     if(c.fadeOut > 0){ g.beginPath(); g.moveTo(x1 - c.fadeOut*pps, y+14); g.lineTo(x1, y+h); g.stroke(); }
     g.fillStyle = col + 'cc'; g.fillRect(x0, y, w, 14);
     g.fillStyle = '#0b0d10'; g.font = '600 11px system-ui';
-    g.fillText((c.enhanced ? '📻 ' : '') + c.name, Math.max(x0, 0) + 5, y + 7.5);
+    g.fillText((c.enhanced ? '📻 ' : '') + (c.echo ? '📣 ' : '') + c.name, Math.max(x0, 0) + 5, y + 7.5);
     g.restore();
     rrect(x0+.5, y+.5, w-1, h-1, 6); g.lineWidth = sel ? 2 : 1; g.strokeStyle = sel ? '#ffffff' : col + '99'; g.stroke();
     if(sel && w > 3*HANDLE){ g.fillStyle = '#ffffffcc'; g.fillRect(x0+2, y+h/2-10, 3, 20); g.fillRect(x1-5, y+h/2-10, 3, 20); }
@@ -699,6 +706,56 @@ $('bRadio').onclick = () => {
   else if(confirm('No hay ningún clip seleccionado.\n¿Mejorar el volumen de TODOS los clips para radio?')) enhanceClips(clips.slice());
 };
 
+/* ---------- 📣 eco ---------- */
+const ECHO_PRESETS = {
+  soft:   { name: 'suave',      delay: 0.24, fb: 0.30, mix: 0.20 },
+  medium: { name: 'medio',      delay: 0.28, fb: 0.45, mix: 0.32 },
+  strong: { name: 'fuerte',     delay: 0.30, fb: 0.60, mix: 0.45 },
+  crazy:  { name: 'muy fuerte', delay: 0.34, fb: 0.75, mix: 0.58 }
+};
+async function applyEcho(buf, p){
+  const sr = buf.sampleRate;
+  // repeticiones hasta que el eco baje de -40 dB (máximo 24)
+  const nRep = Math.min(24, Math.max(2, Math.ceil(Math.log(0.01) / Math.log(Math.max(p.fb, 0.05)))));
+  const total = buf.length + Math.ceil(p.delay * nRep * sr);
+  const oc = new OfflineAudioContext(buf.numberOfChannels, total, sr);
+  const s = oc.createBufferSource(); s.buffer = buf;
+  const dry = oc.createGain(); dry.gain.value = 1;
+  const dl = oc.createDelay(2); dl.delayTime.value = p.delay;
+  const fb = oc.createGain(); fb.gain.value = p.fb;
+  const wet = oc.createGain(); wet.gain.value = p.mix;
+  s.connect(dry).connect(oc.destination);
+  s.connect(dl); dl.connect(fb); fb.connect(dl);
+  dl.connect(wet).connect(oc.destination);
+  s.start(0);
+  const out = await oc.startRendering();
+  const pk = peakOf(out);
+  if(pk > 0.98){ const k = 0.98/pk; for(let ch = 0; ch < out.numberOfChannels; ch++){ const d = out.getChannelData(ch); for(let i = 0; i < d.length; i++) d[i] *= k; } }
+  return out;
+}
+async function echoSel(){
+  if(!clips.length) return toast('Primero abre o graba un audio');
+  const key = $('sEcho').value, p = ECHO_PRESETS[key] || ECHO_PRESETS.medium;
+  const c = selClip();
+  let list;
+  if(c) list = [c];
+  else if(confirm('No hay ningún clip seleccionado.\n¿Aplicar el eco ' + p.name + ' a TODOS los clips?')) list = clips.slice();
+  else return;
+  if(playing) stopPlay();
+  snapshot();
+  let i = 0;
+  for(const clip of list){
+    await busy(`📣 Aplicando eco ${p.name}… ${++i}/${list.length}`);
+    try{
+      const nb = await applyEcho(sliceBuffer(clip), p);
+      clip.buffer = nb; clip.offset = 0; clip.duration = nb.duration; clip.echo = key;
+      getPeaks(nb);
+    }catch(e){ console.error(e); toast('Error al aplicar el eco a “' + clip.name + '”'); }
+  }
+  unbusy(); layout(); restartIfPlaying();
+  toast('Eco ' + p.name + ' aplicado ✔', 2500);
+}
+
 /* ---------- exportar ---------- */
 function toWav(buf){
   const nch = buf.numberOfChannels, sr = buf.sampleRate, n = buf.length, bytes = n*nch*2;
@@ -768,6 +825,7 @@ $('bTrack').onclick = () => { snapshot(); addTrack(); };
 $('bSplit').onclick = splitAtPlayhead;
 $('bDel').onclick = deleteSel;
 $('bFade').onclick = toggleFade;
+$('bEcho').onclick = echoSel;
 $('bUndo').onclick = undo;
 $('bZoomIn').onclick = () => zoom(1.5);
 $('bZoomOut').onclick = () => zoom(1/1.5);
@@ -783,6 +841,7 @@ document.addEventListener('keydown', e => {
   else if(k === 's' || k === 'S') splitAtPlayhead();
   else if(k === 'Delete' || k === 'Backspace'){ e.preventDefault(); deleteSel(); }
   else if(k === 'f' || k === 'F') toggleFade();
+  else if(k === 'e' || k === 'E') echoSel();
   else if(k === 'r' || k === 'R') toggleRec();
   else if(k === 'Home'){ seek(0); setScroll(0); }
   else if(k === '+' || k === '=') zoom(1.5);
