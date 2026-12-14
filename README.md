@@ -11,6 +11,7 @@ Editor de audio rápido y fácil que funciona en el navegador, sin instalar nada
   - Con un clip seleccionado, mejora solo ese clip.
   - Sin selección, mejora todos los clips.
   - "Escuchar modo radio" permite oír el efecto en directo.
+- **📣 Eco con intensidades**: elige suave, medio, fuerte o muy fuerte y aplícalo al clip seleccionado (o a todos si no hay ninguno). El eco alarga el clip para que se oiga toda la cola.
 - **Exportar** en MP3 o WAV. Con "Volumen de radio" activado, la mezcla final sale a nivel de radio.
 
 ## Atajos
@@ -20,6 +21,7 @@ Editor de audio rápido y fácil que funciona en el navegador, sin instalar nada
 | S | Cortar en el cursor |
 | Supr | Borrar clip |
 | F | Fundido de entrada y salida |
+| E | Aplicar eco con la intensidad elegida |
 | R | Grabar |
 | Ctrl+Z | Deshacer |
 | ← → | Mover el cursor 1 s (con Mayús, 10 s) |
