@@ -76,14 +76,14 @@ button.rec.on{background:var(--red);border-color:var(--red);animation:blink 1s i
   <div class="grp">
     <button id="bSplit" title="Cortar en el cursor (S)">✂ Cortar</button>
     <button id="bDel" title="Borrar el clip seleccionado (Supr)">🗑 Borrar</button>
-    <button id="bFade" title="Fundido de entrada y salida en el clip seleccionado (F)">◢◣ Fundido</button>
+    <button id="bFade" title="Fundido de entrada y salida en el clip o la parte seleccionada (F)">◢◣ Fundido</button>
     <select id="sEcho" title="Intensidad del eco">
       <option value="soft">Eco suave</option>
       <option value="medium" selected>Eco medio</option>
       <option value="strong">Eco fuerte</option>
       <option value="crazy">Eco muy fuerte</option>
     </select>
-    <button id="bEcho" title="Aplicar eco al clip seleccionado con la intensidad elegida (E)">📣 Eco</button>
+    <button id="bEcho" title="Aplicar eco al clip o a la parte seleccionada con la intensidad elegida (E)">📣 Eco</button>
     <button id="bUndo" title="Deshacer (Ctrl+Z)">↶ Deshacer</button>
   </div>
   <div class="grp">
@@ -113,8 +113,8 @@ button.rec.on{background:var(--red);border-color:var(--red);animation:blink 1s i
 </main>
 
 <footer id="help">
-  <kbd>Espacio</kbd> reproducir · <kbd>S</kbd> cortar · <kbd>Supr</kbd> borrar · <kbd>F</kbd> fundido · <kbd>E</kbd> eco · <kbd>Ctrl+Z</kbd> deshacer · <kbd>R</kbd> grabar ·
-  Arrastra un clip para moverlo (también a otra pista) · arrastra sus bordes para recortar · <kbd>Ctrl</kbd>+rueda = zoom · <kbd>Mayús</kbd>+rueda = desplazar
+  <kbd>Espacio</kbd> reproducir · <kbd>S</kbd> cortar · <kbd>Supr</kbd> borrar · <kbd>F</kbd> fundido · <kbd>E</kbd> eco · <kbd>Ctrl+Z</kbd> deshacer · <kbd>R</kbd> grabar · <kbd>Esc</kbd> quita la selección ·
+  Arrastra un clip para moverlo (también a otra pista) · arrastra sus bordes para recortar · arrastra en la regla o con <kbd>Mayús</kbd> para seleccionar una parte (los efectos se aplican solo ahí) · <kbd>Ctrl</kbd>+rueda = zoom · <kbd>Mayús</kbd>+rueda = desplazar
 </footer>
 <div id="toast"></div>
 <div id="busy"><div class="spin"></div><div id="busyMsg">Procesando…</div></div>
@@ -133,6 +133,7 @@ let tracks = [], clips = [], nextId = 1;
 let selClipId = null, selTrackId = null;
 let pps = 40, scrollX = 0, playhead = 0;
 let playing = false, play = null, recState = null, drag = null;
+let selRange = null; // {t0,t1} en segundos de proyecto
 const peaksCache = new WeakMap();
 const undoStack = [];
 
@@ -167,7 +168,7 @@ function snapshot(){
 function undo(){
   const s = undoStack.pop();
   if(!s) return toast('Nada que deshacer');
-  tracks = s.tracks; clips = s.clips; selClipId = s.sel; selTrackId = s.selT;
+  tracks = s.tracks; clips = s.clips; selClipId = s.sel; selTrackId = s.selT; selRange = null;
   renderHeads(); restartIfPlaying(); toast('Deshecho');
 }
 
@@ -285,6 +286,13 @@ function draw(){
     g.fillStyle = '#8a94a3';
     g.fillText(step < 1 ? fmt(t,true) : fmt(t), x+4, 11);
   }
+  // selección de tiempo
+  if(selRange){
+    const sx0 = (selRange.t0 - scrollX)*pps, sw = Math.max(2, (selRange.t1 - selRange.t0)*pps);
+    g.fillStyle = '#4fc3f722'; g.fillRect(sx0, RULER, sw, H - RULER);
+    g.fillStyle = '#4fc3f755'; g.fillRect(sx0, 0, sw, RULER);
+    g.fillStyle = '#4fc3f7'; g.fillRect(sx0, RULER, 1.5, H - RULER); g.fillRect(sx0 + sw - 1.5, RULER, 1.5, H - RULER);
+  }
   // clips
   for(const c of clips){
     const ti = trackIndex(c.trackId); if(ti < 0) continue;
@@ -367,9 +375,14 @@ function snapTime(t, exclude){
 cv.addEventListener('pointerdown', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, t = scrollX + x/pps;
   cv.setPointerCapture(e.pointerId);
-  if(y < RULER){ seek(t); drag = {type:'seek'}; return; }
+  if(y < RULER){ selRange = null; drag = { type:'sel', sx:x, anchor:t, moved:false }; draw(); return; }
   const tr = tracks[Math.floor((y - RULER)/TH)];
   if(tr){ selTrackId = tr.id; markSelTrack(); }
+  if(e.shiftKey){
+    selClipId = null; selRange = null;
+    drag = { type:'sel', sx:x, anchor:t, moved:false };
+    draw(); return;
+  }
   const c = hitClip(x, y);
   if(c){
     selClipId = c.id;
@@ -379,7 +392,8 @@ cv.addEventListener('pointerdown', e => {
     snapshot();
     drag = { type, c, sx: x, t, orig: {...c}, moved: false };
   } else {
-    selClipId = null; seek(t); drag = {type:'seek'};
+    selClipId = null; selRange = null;
+    drag = { type:'sel', sx:x, anchor:t, moved:false };
   }
   draw();
 });
@@ -387,9 +401,18 @@ cv.addEventListener('pointermove', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, t = scrollX + x/pps;
   if(!drag){
     const c = hitClip(x, y); let cur = y < RULER ? 'pointer' : 'default';
+    if(e.shiftKey) cur = 'crosshair';
     if(c){ const x0 = (c.start - scrollX)*pps, x1 = x0 + c.duration*pps;
       cur = (c.duration*pps > 3*HANDLE && (x-x0 < HANDLE || x1-x < HANDLE)) ? 'ew-resize' : 'grab'; }
     cv.style.cursor = cur; return;
+  }
+  if(drag.type === 'sel'){
+    if(Math.abs(x - drag.sx) > 2) drag.moved = true;
+    if(!drag.moved) return;
+    const a = Math.max(0, drag.anchor), b = Math.max(0, t);
+    selRange = { t0: Math.min(a, b), t1: Math.max(a, b) };
+    cv.style.cursor = 'crosshair';
+    draw(); return;
   }
   if(drag.type === 'seek'){ seek(t); return; }
   const c = drag.c, o = drag.orig, dt = (x - drag.sx)/pps;
@@ -417,7 +440,9 @@ cv.addEventListener('pointermove', e => {
 });
 function endDrag(){
   if(!drag) return;
-  if(drag.c){
+  if(drag.type === 'sel'){
+    if(!drag.moved){ selRange = null; seek(drag.anchor); }
+  } else if(drag.c){
     if(!drag.moved){ undoStack.pop(); seek(drag.t); }
     else { layout(); restartIfPlaying(); }
   }
@@ -468,7 +493,8 @@ function startPlay(){
   out.connect(analyser);
   const when = ctx.currentTime + 0.05;
   const gr = buildGraph(ctx, master, playhead, when);
-  play = { ...gr, master, out, t0: when, p0: playhead };
+  const selEnd = (selRange && selRange.t1 - selRange.t0 > 0.05 && playhead >= selRange.t0 - 0.05 && playhead < selRange.t1) ? selRange.t1 : null;
+  play = { ...gr, master, out, t0: when, p0: playhead, selEnd };
   playing = true; $('bPlay').textContent = '⏸';
   requestAnimationFrame(tick);
 }
@@ -493,12 +519,18 @@ function seek(t){
 function togglePlay(){
   if(recState) return stopRec();
   if(playing) stopPlay();
-  else { if(!clips.length) return toast('Primero abre o graba un audio'); if(playhead >= projEnd()) playhead = 0; startPlay(); }
+  else {
+    if(!clips.length) return toast('Primero abre o graba un audio');
+    if(selRange && selRange.t1 - selRange.t0 > 0.05){ if(playhead < selRange.t0 - 0.05 || playhead >= selRange.t1 - 0.02) playhead = selRange.t0; }
+    else if(playhead >= projEnd()) playhead = 0;
+    startPlay();
+  }
 }
 const mbuf = new Float32Array(1024);
 function tick(){
   if(!playing) return;
   playhead = Math.max(play.p0, play.p0 + (actx.currentTime - play.t0));
+  if(!recState && play.selEnd && playhead >= play.selEnd){ playhead = play.selEnd; stopPlay(); return; }
   if(!recState && playhead >= projEnd()){ playhead = projEnd(); stopPlay(); return; }
   const x = (playhead - scrollX)*pps, W = viewW();
   if(x > W - 30 || x < 0){ if(recState) layout(); setScroll(playhead - 30/pps); }
@@ -616,11 +648,66 @@ function deleteSel(){
   snapshot(); clips = clips.filter(x => x !== c); selClipId = null; layout(); restartIfPlaying();
 }
 function toggleFade(){
-  const c = selClip(); if(!c) return toast('Selecciona un clip');
+  if(selRange && rangeHits(selRange).length) return fadeOnRange();
+  const c = selClip(); if(!c) return toast('Selecciona un clip o marca una parte arrastrando');
   snapshot();
   if(c.fadeIn || c.fadeOut){ c.fadeIn = c.fadeOut = 0; toast('Fundidos quitados'); }
   else { const f = Math.min(1.5, c.duration/3); c.fadeIn = c.fadeOut = f; toast('Fundido de entrada y salida'); }
   restartIfPlaying();
+}
+
+/* ---------- selección de una parte ---------- */
+function rangeHits(r){
+  return clips.filter(c => c.start + c.duration > r.t0 + 0.005 && c.start < r.t1 - 0.005);
+}
+function splitClipAt(c, t){
+  if(t <= c.start + 0.005 || t >= c.start + c.duration - 0.005) return null;
+  const left = t - c.start;
+  const r = { ...c, id: nextId++, start: t, offset: c.offset + left, duration: c.duration - left, fadeIn: 0 };
+  c.duration = left;
+  c.fadeIn = Math.min(c.fadeIn, c.duration/2); c.fadeOut = Math.min(c.fadeOut, c.duration/2);
+  r.fadeOut = Math.min(r.fadeOut, r.duration/2);
+  clips.push(r);
+  return r;
+}
+function cutRange(c, r){
+  // aísla el fragmento de c que cae dentro de r (divide en los dos bordes) y lo devuelve
+  let piece = c;
+  splitClipAt(piece, r.t1);
+  if(r.t0 > piece.start + 0.005) piece = splitClipAt(piece, r.t0) || piece;
+  return piece;
+}
+async function effectsOnRange(r, renderFn, label, mark){
+  const targets = rangeHits(r);
+  if(!targets.length) return 0;
+  if(playing) stopPlay();
+  snapshot();
+  let i = 0;
+  for(const c of targets){
+    await busy(`${label} ${++i}/${targets.length}`);
+    try{
+      const piece = cutRange(c, r);
+      const nb = await renderFn(sliceBuffer(piece));
+      piece.buffer = nb; piece.offset = 0; piece.duration = nb.duration;
+      if(mark) piece[mark] = true;
+      getPeaks(nb);
+    }catch(e){ console.error(e); toast('Error al procesar la selección'); }
+  }
+  unbusy(); layout(); restartIfPlaying();
+  return targets.length;
+}
+function fadeOnRange(){
+  const targets = rangeHits(selRange);
+  if(!targets.length) return toast('La selección no cubre ningún audio');
+  snapshot();
+  let on = false;
+  for(const c of targets){
+    const piece = cutRange(c, selRange);
+    if(piece.selFade){ piece.fadeIn = piece.fadeOut = 0; piece.selFade = false; }
+    else { const f = Math.min(1.5, piece.duration/3); piece.fadeIn = f; piece.fadeOut = f; piece.selFade = true; on = true; }
+  }
+  layout(); restartIfPlaying();
+  toast(on ? 'Fundido aplicado a la selección' : 'Fundidos de la selección quitados');
 }
 
 /* ---------- 📻 mejorar volumen para radio ---------- */
@@ -701,6 +788,11 @@ async function enhanceClips(list){
 $('bRadio').onclick = () => {
   if(!clips.length) return toast('Primero abre o graba un audio');
   if(playing) stopPlay();
+  if(selRange && rangeHits(selRange).length){
+    effectsOnRange(selRange, enhance, '📻 Mejorando el volumen de la selección…', 'enhanced')
+      .then(n => { if(n) toast('Volumen de radio aplicado a la selección ✔', 2500); });
+    return;
+  }
   const c = selClip();
   if(c) enhanceClips([c]);
   else if(confirm('No hay ningún clip seleccionado.\n¿Mejorar el volumen de TODOS los clips para radio?')) enhanceClips(clips.slice());
@@ -736,6 +828,11 @@ async function applyEcho(buf, p){
 async function echoSel(){
   if(!clips.length) return toast('Primero abre o graba un audio');
   const key = $('sEcho').value, p = ECHO_PRESETS[key] || ECHO_PRESETS.medium;
+  if(selRange && rangeHits(selRange).length){
+    const n = await effectsOnRange(selRange, b => applyEcho(b, p), `📣 Aplicando eco ${p.name} a la selección…`, 'echo');
+    if(n) toast(`Eco ${p.name} aplicado a la selección ✔`, 2500);
+    return;
+  }
   const c = selClip();
   let list;
   if(c) list = [c];
@@ -846,6 +943,7 @@ document.addEventListener('keydown', e => {
   else if(k === 'Home'){ seek(0); setScroll(0); }
   else if(k === '+' || k === '=') zoom(1.5);
   else if(k === '-') zoom(1/1.5);
+  else if(k === 'Escape'){ selRange = null; draw(); }
   else if(k === 'ArrowLeft'){ e.preventDefault(); seek(playhead - (e.shiftKey ? 10 : 1)); }
   else if(k === 'ArrowRight'){ e.preventDefault(); seek(playhead + (e.shiftKey ? 10 : 1)); }
 });
